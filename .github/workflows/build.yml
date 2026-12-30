@@ -37,7 +37,7 @@ jobs:
                   minSdk 24
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '2.1'
+                  versionName '2.2'
               }
               signingConfigs {
                   debug {
@@ -56,7 +56,8 @@ jobs:
           EOF
           cat > app/src/main/AndroidManifest.xml << 'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="Videoteca" ICONO android:theme="@android:style/Theme.Material.NoActionBar">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:usesCleartextTraffic="true" android:label="Videoteca" ICONO android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape"
                   android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:windowSoftInputMode="stateHidden">
                 <intent-filter>
@@ -139,7 +140,6 @@ jobs:
                       public void afterTextChanged(Editable e) { }
                   });
                   top.addView(search, new LinearLayout.LayoutParams(dp(170), -2));
-                  top.addView(pill(this, "📺 TV", 0xFF232736, () -> tv(this)));
                   top.addView(pill(this, "+ Carpeta", 0xFF232736, () -> ask("Nueva carpeta", "", n -> {
                       folders.put(put(put(new JSONObject(), "id", UUID.randomUUID().toString()), "name", n));
                   })));
@@ -198,14 +198,6 @@ jobs:
                   b.setLayoutParams(p);
                   b.setOnClickListener(v -> r.run());
                   return b;
-              }
-
-              static void tv(Context c) {
-                  try {
-                      c.startActivity(new Intent(Settings.ACTION_CAST_SETTINGS));
-                  } catch (ActivityNotFoundException e) {
-                      Toast.makeText(c, "Activa «Enviar pantalla» desde los ajustes rápidos del teléfono", Toast.LENGTH_LONG).show();
-                  }
               }
 
               static JSONObject put(JSONObject o, String k, Object v) {
@@ -331,7 +323,8 @@ jobs:
 
               void videoMenu(JSONObject v) {
                   menu(v.optString("name"), new String[]{"Cambiar nombre", "Poner portada", "Quitar portada",
-                          "Mover a carpeta", "Ver desde el principio", "Quitar subtítulos importados", "Quitar de la biblioteca"}, i -> {
+                          "Mover a carpeta", "Ver desde el principio", "Quitar subtítulos importados", "Quitar de la biblioteca", "📺 Transmitir a la TV"}, i -> {
+                      if (i == 7) Cast.start(this, v);
                       if (i == 0) ask("Nombre", v.optString("name"), n -> put(v, "name", n));
                       if (i == 1) pick(v, "cover");
                       if (i == 2) v.remove("cover");
@@ -528,7 +521,11 @@ jobs:
                       zoom = (zoom + 1) % 3;
                       view.setResizeMode(modes[zoom]);
                   });
-                  add("📺 TV", () -> MainActivity.tv(this));
+                  add("📺 TV", () -> {
+                      save();
+                      player.pause();
+                      Cast.start(this, items.optJSONObject(player.getCurrentMediaItemIndex()));
+                  });
                   add("🔒 Bloquear", () -> lock(true));
                   root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
                   shield = new View(this);
@@ -701,6 +698,215 @@ jobs:
           else
             sed -i 's|ICONO||' app/src/main/AndroidManifest.xml
           fi
+          cat > app/src/main/java/org/elpollopaco/videoteca/Cast.java << 'EOF'
+          package org.elpollopaco.videoteca;
+
+          import android.app.*;
+          import android.net.Uri;
+          import android.os.ParcelFileDescriptor;
+          import android.text.TextUtils;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import org.json.JSONObject;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+          import java.util.regex.*;
+
+          class Cast {
+              static ServerSocket server;
+              static final String AV = "urn:schemas-upnp-org:service:AVTransport:1";
+
+              interface Job { void run() throws Exception; }
+
+              static void bg(Activity a, Job j) {
+                  new Thread(() -> {
+                      try { j.run(); }
+                      catch (Exception e) { a.runOnUiThread(() -> Toast.makeText(a, "TV: " + e.getMessage(), Toast.LENGTH_LONG).show()); }
+                  }).start();
+              }
+
+              static String find(String text, String regex) {
+                  Matcher m = Pattern.compile(regex, Pattern.DOTALL | Pattern.CASE_INSENSITIVE).matcher(text);
+                  return m.find() ? m.group(1).trim() : "";
+              }
+
+              static String read(InputStream in) throws IOException {
+                  if (in == null) return "";
+                  ByteArrayOutputStream o = new ByteArrayOutputStream();
+                  byte[] b = new byte[4096];
+                  for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+                  in.close();
+                  return o.toString("UTF-8");
+              }
+
+              static void start(Activity a, JSONObject v) {
+                  Toast.makeText(a, "Buscando TV en tu WiFi…", Toast.LENGTH_LONG).show();
+                  bg(a, () -> {
+                      Set<String> found = new LinkedHashSet<>();
+                      try (DatagramSocket s = new DatagramSocket()) {
+                          byte[] q = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: " + AV + "\r\n\r\n").getBytes();
+                          DatagramPacket out = new DatagramPacket(q, q.length, InetAddress.getByName("239.255.255.250"), 1900);
+                          s.send(out);
+                          s.send(out);
+                          s.setSoTimeout(1000);
+                          long end = System.currentTimeMillis() + 4000;
+                          while (System.currentTimeMillis() < end) {
+                              DatagramPacket p = new DatagramPacket(new byte[2048], 2048);
+                              try { s.receive(p); } catch (SocketTimeoutException e) { continue; }
+                              String loc = find(new String(p.getData(), 0, p.getLength()), "LOCATION:\\s*(\\S+)");
+                              if (!loc.isEmpty()) found.add(loc);
+                          }
+                      }
+                      List<String> names = new ArrayList<>();
+                      List<URL> controls = new ArrayList<>();
+                      for (String loc : found) {
+                          try {
+                              URL base = new URL(loc);
+                              String xml = read(base.openStream());
+                              Matcher m = Pattern.compile("<service>(.*?)</service>", Pattern.DOTALL).matcher(xml);
+                              while (m.find()) if (m.group(1).contains("AVTransport")) {
+                                  controls.add(new URL(base, find(m.group(1), "<controlURL>(.*?)</controlURL>")));
+                                  names.add(find(xml, "<friendlyName>(.*?)</friendlyName>"));
+                                  break;
+                              }
+                          } catch (IOException ignored) { }
+                      }
+                      if (names.isEmpty()) throw new Exception("no encontré ninguna TV con DLNA en esta red");
+                      a.runOnUiThread(() -> new AlertDialog.Builder(a).setTitle("Transmitir a")
+                              .setItems(names.toArray(new String[0]), (d, i) -> send(a, v, controls.get(i))).show());
+                  });
+              }
+
+              static String soap(URL url, String action, String args) throws Exception {
+                  String body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:"
+                          + action + " xmlns:u=\"" + AV + "\"><InstanceID>0</InstanceID>" + args + "</u:" + action + "></s:Body></s:Envelope>";
+                  HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                  c.setConnectTimeout(5000);
+                  c.setReadTimeout(10000);
+                  c.setDoOutput(true);
+                  c.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
+                  c.setRequestProperty("SOAPACTION", "\"" + AV + "#" + action + "\"");
+                  c.getOutputStream().write(body.getBytes("UTF-8"));
+                  if (c.getResponseCode() >= 300)
+                      throw new Exception("rechazó " + action + " " + find(read(c.getErrorStream()), "<errorDescription>(.*?)</errorDescription>"));
+                  return read(c.getInputStream());
+              }
+
+              static void send(Activity a, JSONObject v, URL tv) {
+                  bg(a, () -> {
+                      Uri uri = Uri.parse(v.optString("uri"));
+                      String mime = a.getContentResolver().getType(uri);
+                      if (mime == null) mime = "video/mp4";
+                      String ext = mime.contains("matroska") ? "mkv" : mime.contains("webm") ? "webm"
+                              : mime.contains("avi") || mime.contains("msvideo") ? "avi" : "mp4";
+                      String ip;
+                      try (DatagramSocket s = new DatagramSocket()) {
+                          s.connect(InetAddress.getByName(tv.getHost()), 1900);
+                          ip = s.getLocalAddress().getHostAddress();
+                      }
+                      String sub = v.optString("sub");
+                      stop();
+                      server = new ServerSocket(0);
+                      String root = "http://" + ip + ":" + server.getLocalPort() + "/video.";
+                      serve(a, server, uri, mime, sub, sub.isEmpty() ? "" : root + "srt");
+                      String subs = sub.isEmpty() ? "" : "<sec:CaptionInfoEx sec:type=\"srt\">" + root + "srt</sec:CaptionInfoEx>"
+                              + "<res protocolInfo=\"http-get:*:text/srt:*\">" + root + "srt</res>";
+                      String meta = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:sec=\"http://www.sec.co.kr/\">"
+                              + "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>" + TextUtils.htmlEncode(v.optString("name"))
+                              + "</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:" + mime + ":DLNA.ORG_OP=01\">"
+                              + root + ext + "</res>" + subs + "</item></DIDL-Lite>";
+                      soap(tv, "SetAVTransportURI", "<CurrentURI>" + root + ext + "</CurrentURI><CurrentURIMetaData>" + TextUtils.htmlEncode(meta) + "</CurrentURIMetaData>");
+                      soap(tv, "Play", "<Speed>1</Speed>");
+                      a.runOnUiThread(() -> remote(a, tv));
+                      long pos = v.optLong("pos") / 1000;
+                      if (pos > 10) { Thread.sleep(2500); seek(tv, pos); }
+                  });
+              }
+
+              static void seek(URL tv, long s) throws Exception {
+                  soap(tv, "Seek", "<Unit>REL_TIME</Unit><Target>" + String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) + "</Target>");
+              }
+
+              static void skip(URL tv, int delta) throws Exception {
+                  String[] p = find(soap(tv, "GetPositionInfo", ""), "<RelTime>(\\d+:\\d+:\\d+)").split(":");
+                  if (p.length == 3) seek(tv, Math.max(0, Integer.parseInt(p[0]) * 3600 + Integer.parseInt(p[1]) * 60 + Integer.parseInt(p[2]) + delta));
+              }
+
+              static void remote(Activity a, URL tv) {
+                  LinearLayout row = new LinearLayout(a);
+                  row.setGravity(17);
+                  row.setPadding(20, 30, 20, 10);
+                  AlertDialog d = new AlertDialog.Builder(a).setTitle("Reproduciendo en la TV (no cierres la app)")
+                          .setView(row).setCancelable(false).create();
+                  row.addView(MainActivity.pill(a, "-30 s", 0xFF3A3F55, () -> bg(a, () -> skip(tv, -30))));
+                  row.addView(MainActivity.pill(a, "▶ Play", 0xFF6C5CE7, () -> bg(a, () -> soap(tv, "Play", "<Speed>1</Speed>"))));
+                  row.addView(MainActivity.pill(a, "⏸ Pausa", 0xFF3A3F55, () -> bg(a, () -> soap(tv, "Pause", ""))));
+                  row.addView(MainActivity.pill(a, "+30 s", 0xFF3A3F55, () -> bg(a, () -> skip(tv, 30))));
+                  row.addView(MainActivity.pill(a, "■ Detener", 0xFF8B2E3C, () -> {
+                      d.dismiss();
+                      bg(a, () -> { try { soap(tv, "Stop", ""); } finally { stop(); } });
+                  }));
+                  d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  d.show();
+              }
+
+              static void stop() {
+                  try { if (server != null) server.close(); } catch (IOException ignored) { }
+              }
+
+              static void serve(Activity a, ServerSocket ss, Uri uri, String mime, String sub, String subUrl) {
+                  new Thread(() -> {
+                      while (!ss.isClosed()) {
+                          try {
+                              Socket c = ss.accept();
+                              new Thread(() -> answer(a, c, uri, mime, sub, subUrl)).start();
+                          } catch (IOException ignored) { }
+                      }
+                  }).start();
+              }
+
+              static void answer(Activity a, Socket c, Uri uri, String mime, String sub, String subUrl) {
+                  try (Socket s = c) {
+                      BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+                      String first = in.readLine(), range = "";
+                      if (first == null) return;
+                      for (String l; (l = in.readLine()) != null && !l.isEmpty(); )
+                          if (l.toLowerCase().startsWith("range:")) range = l;
+                      boolean isSub = !sub.isEmpty() && first.contains(".srt");
+                      try (ParcelFileDescriptor pfd = isSub
+                                  ? ParcelFileDescriptor.open(new File(sub), ParcelFileDescriptor.MODE_READ_ONLY)
+                                  : a.getContentResolver().openFileDescriptor(uri, "r");
+                           FileInputStream file = new FileInputStream(pfd.getFileDescriptor())) {
+                          long size = pfd.getStatSize(), from = 0, to = size - 1;
+                          String x = find(range, "bytes=(\\d+)"), y = find(range, "bytes=\\d*-(\\d+)");
+                          if (!x.isEmpty()) {
+                              from = Long.parseLong(x);
+                              if (!y.isEmpty()) to = Math.min(to, Long.parseLong(y));
+                          } else if (!y.isEmpty()) from = Math.max(0, size - Long.parseLong(y));
+                          long left = Math.max(0, to - from + 1);
+                          String h = "HTTP/1.1 " + (range.isEmpty() ? "200 OK" : "206 Partial Content")
+                                  + "\r\nContent-Type: " + (isSub ? "text/srt" : mime) + "\r\nContent-Length: " + left
+                                  + "\r\nAccept-Ranges: bytes\r\nConnection: close\r\ntransferMode.dlna.org: " + (isSub ? "Interactive" : "Streaming")
+                                  + "\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01"
+                                  + (range.isEmpty() ? "" : "\r\nContent-Range: bytes " + from + "-" + to + "/" + size)
+                                  + (subUrl.isEmpty() ? "" : "\r\nCaptionInfo.sec: " + subUrl) + "\r\n\r\n";
+                          OutputStream out = s.getOutputStream();
+                          out.write(h.getBytes("UTF-8"));
+                          if (first.startsWith("HEAD")) return;
+                          file.getChannel().position(from);
+                          byte[] b = new byte[65536];
+                          while (left > 0) {
+                              int n = file.read(b, 0, (int) Math.min(b.length, left));
+                              if (n < 0) break;
+                              out.write(b, 0, n);
+                              left -= n;
+                          }
+                      }
+                  } catch (Exception ignored) { }
+              }
+          }
+          EOF
       - name: Compilar
         run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
