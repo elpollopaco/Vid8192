@@ -30,7 +30,7 @@ jobs:
           package.domain = org.elpollopaco
           source.dir = .
           source.include_exts = py,png
-          version = 1.0
+          version = 1.1
           requirements = python3,kivy==2.3.0,pyjnius,android
           orientation = landscape
           fullscreen = 1
@@ -40,12 +40,254 @@ jobs:
           android.archs = arm64-v8a
           android.accept_sdk_license = True
           p4a.branch = v2024.01.21
+          android.enable_androidx = True
+          android.gradle_dependencies = androidx.media3:media3-exoplayer:1.4.1,androidx.media3:media3-ui:1.4.1
+          android.add_compile_options = "sourceCompatibility = 1.8", "targetCompatibility = 1.8"
+          android.add_src = java
+          android.add_activities = org.elpollopaco.videoteca.PlayerActivity
           [buildozer]
           log_level = 2
           EOF
           if [ -f icon.png ]; then
             sed -i '/^version = /a icon.filename = %(source.dir)s/icon.png' buildozer.spec
           fi
+      - name: Crear reproductor
+        run: |
+          mkdir -p java/org/elpollopaco/videoteca
+          cat > java/org/elpollopaco/videoteca/PlayerActivity.java << 'JAVA'
+          package org.elpollopaco.videoteca;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.widget.*;
+          import androidx.media3.common.*;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.ui.AspectRatioFrameLayout;
+          import androidx.media3.ui.PlayerView;
+          import org.json.*;
+          import java.io.*;
+          import java.nio.ByteBuffer;
+          import java.nio.charset.*;
+          import java.util.*;
+
+          public class PlayerActivity extends Activity {
+              ExoPlayer player;
+              PlayerView view;
+              JSONArray items;
+              LinearLayout bar;
+              TextView title;
+              Button unlock;
+              boolean locked;
+              int zoom = 0, size = 1;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  setTheme(android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  setRequestedOrientation(6);
+                  int index = 0;
+                  try {
+                      JSONObject d = new JSONObject(state != null ? state.getString("data")
+                              : getIntent().getStringExtra("data"));
+                      items = d.getJSONArray("items");
+                      index = d.getInt("index");
+                  } catch (JSONException e) { finish(); return; }
+
+                  player = new ExoPlayer.Builder(this)
+                          .setSeekBackIncrementMs(10000).setSeekForwardIncrementMs(10000).build();
+                  player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                          .setPreferredAudioLanguage("es").setPreferredTextLanguage("es").build());
+                  view = new PlayerView(this);
+                  view.setBackgroundColor(Color.BLACK);
+                  view.setPlayer(player);
+                  view.setShowSubtitleButton(true);
+                  view.setControllerShowTimeoutMs(4000);
+                  FrameLayout root = new FrameLayout(this);
+                  root.addView(view);
+                  bar = new LinearLayout(this);
+                  bar.setBackgroundColor(0xAA000000);
+                  add("Volver", v -> close());
+                  title = new TextView(this);
+                  title.setTextColor(Color.WHITE);
+                  title.setSingleLine();
+                  title.setPadding(20, 0, 20, 0);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                  add("Cargar subtítulos", v -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("*/*");
+                      startActivityForResult(i, 1);
+                  });
+                  add("Tamaño", v -> {
+                      size = (size + 1) % 3;
+                      view.getSubtitleView().setFractionalTextSize(new float[]{0.04f, 0.0533f, 0.075f}[size]);
+                  });
+                  add("Ajuste", v -> {
+                      int[] modes = {AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                              AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL};
+                      zoom = (zoom + 1) % 3;
+                      view.setResizeMode(modes[zoom]);
+                  });
+                  add("Bloquear", v -> lock(true));
+                  root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+                  unlock = new Button(this);
+                  unlock.setText("Desbloquear");
+                  unlock.setAlpha(0.4f);
+                  unlock.setVisibility(View.GONE);
+                  unlock.setOnClickListener(v -> lock(false));
+                  root.addView(unlock, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL));
+                  setContentView(root);
+                  view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) v -> bar.setVisibility(v));
+
+                  player.addListener(new Player.Listener() {
+                      public void onMediaItemTransition(MediaItem item, int reason) {
+                          int n = player.getCurrentMediaItemIndex();
+                          title.setText(items.optJSONObject(n).optString("name"));
+                          long p = items.optJSONObject(n).optLong("pos");
+                          if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && p > 0) player.seekTo(p);
+                      }
+                      public void onPositionDiscontinuity(Player.PositionInfo old, Player.PositionInfo now, int reason) {
+                          if (old.mediaItemIndex != now.mediaItemIndex)
+                              put(old.mediaItemIndex, "pos",
+                                      reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ? 0 : old.positionMs);
+                      }
+                      public void onPlaybackStateChanged(int s) {
+                          if (s == Player.STATE_ENDED) { put(player.getCurrentMediaItemIndex(), "pos", 0); close(); }
+                      }
+                      public void onPlayerError(PlaybackException e) {
+                          Toast.makeText(PlayerActivity.this, "Error: " + e.getErrorCodeName(), Toast.LENGTH_LONG).show();
+                      }
+                  });
+                  start(index, items.optJSONObject(index).optLong("pos"));
+              }
+
+              void add(String text, View.OnClickListener l) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  b.setOnClickListener(l);
+                  bar.addView(b, new LinearLayout.LayoutParams(-2, -2));
+              }
+
+              void put(int n, String key, Object value) {
+                  try { items.getJSONObject(n).put(key, value); } catch (JSONException ignored) { }
+              }
+
+              void start(int index, long pos) {
+                  List<MediaItem> list = new ArrayList<>();
+                  for (int n = 0; n < items.length(); n++) {
+                      JSONObject o = items.optJSONObject(n);
+                      MediaItem.Builder b = new MediaItem.Builder().setUri(Uri.parse(o.optString("uri")));
+                      String sub = o.optString("sub");
+                      if (!sub.isEmpty()) {
+                          String mime = sub.endsWith(".vtt") ? MimeTypes.TEXT_VTT
+                                  : sub.endsWith(".ass") ? MimeTypes.TEXT_SSA : MimeTypes.APPLICATION_SUBRIP;
+                          b.setSubtitleConfigurations(Collections.singletonList(
+                                  new MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(new File(sub)))
+                                          .setMimeType(mime).setLabel("Importado").setLanguage("es")
+                                          .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()));
+                      }
+                      list.add(b.build());
+                  }
+                  player.setMediaItems(list, index, pos);
+                  title.setText(items.optJSONObject(index).optString("name"));
+                  player.prepare();
+                  player.play();
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req != 1 || res != RESULT_OK || data == null) return;
+                  try {
+                      Uri uri = data.getData();
+                      String name = "";
+                      try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                          if (c != null && c.moveToFirst())
+                              name = c.getString(c.getColumnIndexOrThrow("_display_name")).toLowerCase();
+                      }
+                      if (!name.matches(".*\\.(srt|vtt|ass|ssa)")) {
+                          Toast.makeText(this, "Elige un archivo .srt, .vtt, .ass o .ssa", Toast.LENGTH_LONG).show();
+                          return;
+                      }
+                      ByteArrayOutputStream raw = new ByteArrayOutputStream();
+                      try (InputStream in = getContentResolver().openInputStream(uri)) {
+                          byte[] buf = new byte[8192];
+                          for (int n; (n = in.read(buf)) > 0; ) raw.write(buf, 0, n);
+                      }
+                      byte[] bytes = raw.toByteArray();
+                      String text;
+                      if (bytes.length > 1 && ((bytes[0] == -1 && bytes[1] == -2) || (bytes[0] == -2 && bytes[1] == -1))) {
+                          text = new String(bytes, StandardCharsets.UTF_16);
+                      } else {
+                          try {
+                              text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                          } catch (CharacterCodingException e) {
+                              text = new String(bytes, "windows-1252");
+                          }
+                      }
+                      String ext = name.endsWith(".vtt") ? ".vtt" : name.endsWith(".srt") ? ".srt" : ".ass";
+                      File out = new File(getFilesDir(), UUID.randomUUID() + ext);
+                      try (OutputStream o = new FileOutputStream(out)) {
+                          o.write(text.getBytes(StandardCharsets.UTF_8));
+                      }
+                      int n = player.getCurrentMediaItemIndex();
+                      put(n, "sub", out.getAbsolutePath());
+                      player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                              .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                              .clearOverridesOfType(C.TRACK_TYPE_TEXT).build());
+                      start(n, player.getCurrentPosition());
+                  } catch (Exception e) {
+                      Toast.makeText(this, "No se pudo cargar el subtítulo", Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              void lock(boolean on) {
+                  locked = on;
+                  view.setUseController(!on);
+                  bar.setVisibility(on ? View.GONE : View.VISIBLE);
+                  unlock.setVisibility(on ? View.VISIBLE : View.GONE);
+                  if (!on) view.showController();
+              }
+
+              void save() {
+                  put(player.getCurrentMediaItemIndex(), "pos",
+                          player.getPlaybackState() == Player.STATE_ENDED ? 0 : player.getCurrentPosition());
+                  if (player.getDuration() > 0) put(player.getCurrentMediaItemIndex(), "dur", player.getDuration());
+              }
+
+              void close() {
+                  save();
+                  setResult(RESULT_OK, new Intent().putExtra("data", items.toString()));
+                  finish();
+              }
+
+              @Override public void onBackPressed() { if (!locked) close(); }
+
+              @Override protected void onSaveInstanceState(Bundle b) {
+                  super.onSaveInstanceState(b);
+                  save();
+                  try {
+                      b.putString("data", new JSONObject().put("items", items)
+                              .put("index", player.getCurrentMediaItemIndex()).toString());
+                  } catch (JSONException ignored) { }
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  getWindow().getDecorView().setSystemUiVisibility(5894);
+              }
+
+              @Override protected void onStop() { super.onStop(); if (player != null) player.pause(); }
+
+              @Override protected void onDestroy() { if (player != null) player.release(); super.onDestroy(); }
+          }
+          JAVA
       - name: Compilar
         run: buildozer android debug
       - uses: actions/upload-artifact@v4
