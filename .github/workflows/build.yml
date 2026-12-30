@@ -1,60 +1,385 @@
 name: Build APK
-
 on:
   push:
   workflow_dispatch:
-
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - name: Dependencias
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Crear proyecto
         run: |
-          sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf automake libtool libtool-bin libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev autopoint gettext
-          pip install buildozer==1.5.0 cython==0.29.36 setuptools
-      - name: Crear buildozer.spec
-        run: |
-          cat > buildozer.spec << 'EOF'
-          [app]
-          title = Videoteca
-          package.name = videoteca
-          package.domain = org.elpollopaco
-          source.dir = .
-          source.include_exts = py,png
-          version = 1.1
-          requirements = python3,kivy==2.3.0,pyjnius,android
-          orientation = landscape
-          fullscreen = 1
-          android.api = 34
-          android.minapi = 24
-          android.ndk = 25b
-          android.archs = arm64-v8a
-          android.accept_sdk_license = True
-          p4a.branch = v2024.01.21
-          android.enable_androidx = True
-          android.gradle_dependencies = androidx.media3:media3-exoplayer:1.4.1,androidx.media3:media3-ui:1.4.1
-          android.add_compile_options = "sourceCompatibility = 1.8", "targetCompatibility = 1.8"
-          android.add_src = java
-          android.add_activities = org.elpollopaco.videoteca.PlayerActivity
-          [buildozer]
-          log_level = 2
+          mkdir -p app/src/main/java/org/elpollopaco/videoteca
+          cat > settings.gradle << 'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'Videoteca'
+          include ':app'
           EOF
-          if [ -f icon.png ]; then
-            sed -i '/^version = /a icon.filename = %(source.dir)s/icon.png' buildozer.spec
-          fi
-      - name: Crear reproductor
-        run: |
-          mkdir -p java/org/elpollopaco/videoteca
-          cat > java/org/elpollopaco/videoteca/PlayerActivity.java << 'JAVA'
+          cat > gradle.properties << 'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          cat > app/build.gradle << 'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'org.elpollopaco.videoteca'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'org.elpollopaco.videoteca'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+                  versionName '2.0'
+              }
+              signingConfigs {
+                  debug {
+                      storeFile file('debug.p12')
+                      storeType 'pkcs12'
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+          }
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.4.1'
+              implementation 'androidx.media3:media3-ui:1.4.1'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Videoteca" ICONO android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:windowSoftInputMode="stateHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <activity android:name=".PlayerActivity" android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/org/elpollopaco/videoteca/MainActivity.java << 'EOF'
+          package org.elpollopaco.videoteca;
+
+          import android.app.*;
+          import android.content.*;
+          import android.database.Cursor;
+          import android.graphics.*;
+          import android.media.MediaMetadataRetriever;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.text.*;
+          import android.view.*;
+          import android.widget.*;
+          import org.json.*;
+          import java.io.*;
+          import java.util.*;
+          import java.util.function.*;
+          import java.util.regex.*;
+
+          public class MainActivity extends Activity {
+              JSONArray folders, videos;
+              String folder = "";
+              final List<JSONObject> shown = new ArrayList<>();
+              BaseAdapter adapter;
+              TextView head;
+              EditText search;
+              JSONObject target;
+              String field;
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  try {
+                      JSONObject d = new JSONObject(getPreferences(0).getString("db", "{\"f\":[],\"v\":[]}"));
+                      folders = d.getJSONArray("f");
+                      videos = d.getJSONArray("v");
+                  } catch (JSONException e) { throw new RuntimeException(e); }
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  LinearLayout top = new LinearLayout(this);
+                  top.addView(button("Inicio", () -> open("")));
+                  head = new TextView(this);
+                  head.setTextSize(20);
+                  head.setSingleLine();
+                  head.setPadding(dp(8), 0, dp(8), 0);
+                  top.addView(head, new LinearLayout.LayoutParams(0, -2, 1));
+                  search = new EditText(this);
+                  search.setHint("Buscar");
+                  search.setSingleLine();
+                  search.setImeOptions(0x10000000);
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
+                      public void onTextChanged(CharSequence s, int a, int c, int d) { refresh(); }
+                      public void afterTextChanged(Editable e) { }
+                  });
+                  top.addView(search, new LinearLayout.LayoutParams(dp(180), -2));
+                  top.addView(button("+ Videos", () -> pick(null, null)));
+                  top.addView(button("+ Carpeta", () -> ask("Nueva carpeta", "", n -> {
+                      folders.put(put(put(new JSONObject(), "id", UUID.randomUUID().toString()), "name", n));
+                  })));
+                  root.addView(top);
+                  GridView grid = new GridView(this);
+                  grid.setNumColumns(GridView.AUTO_FIT);
+                  grid.setColumnWidth(dp(170));
+                  grid.setHorizontalSpacing(dp(10));
+                  grid.setVerticalSpacing(dp(10));
+                  grid.setPadding(dp(10), dp(10), dp(10), dp(10));
+                  adapter = new BaseAdapter() {
+                      public int getCount() { return shown.size(); }
+                      public Object getItem(int i) { return shown.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View old, ViewGroup parent) { return card(shown.get(i)); }
+                  };
+                  grid.setAdapter(adapter);
+                  root.addView(grid, new LinearLayout.LayoutParams(-1, -1));
+                  setContentView(root);
+                  refresh();
+              }
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              Button button(String text, Runnable r) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  b.setOnClickListener(v -> r.run());
+                  return b;
+              }
+
+              static JSONObject put(JSONObject o, String k, Object v) {
+                  try { o.put(k, v); } catch (JSONException ignored) { }
+                  return o;
+              }
+
+              void save() {
+                  getPreferences(0).edit().putString("db", put(put(new JSONObject(), "f", folders), "v", videos).toString()).apply();
+              }
+
+              void changed() { save(); refresh(); }
+
+              static String key(JSONObject o) {
+                  Matcher m = Pattern.compile("\\d+").matcher(o.optString("name").toLowerCase());
+                  StringBuffer s = new StringBuffer();
+                  while (m.find()) m.appendReplacement(s, "0000000000".substring(Math.min(10, m.group().length())) + m.group());
+                  m.appendTail(s);
+                  return s.toString();
+              }
+
+              List<JSONObject> sorted(JSONArray a) {
+                  List<JSONObject> l = new ArrayList<>();
+                  for (int i = 0; i < a.length(); i++) l.add(a.optJSONObject(i));
+                  l.sort(Comparator.comparing(MainActivity::key));
+                  return l;
+              }
+
+              void refresh() {
+                  String q = search.getText().toString().trim().toLowerCase();
+                  shown.clear();
+                  head.setText("Mi biblioteca");
+                  for (JSONObject f : sorted(folders)) {
+                      if (f.optString("id").equals(folder)) head.setText(f.optString("name"));
+                      if (folder.isEmpty() && q.isEmpty()) shown.add(f);
+                  }
+                  for (JSONObject v : sorted(videos))
+                      if (q.isEmpty() ? v.optString("folder").equals(folder) : v.optString("name").toLowerCase().contains(q))
+                          shown.add(v);
+                  adapter.notifyDataSetChanged();
+              }
+
+              View card(JSONObject o) {
+                  boolean isFolder = o.has("id");
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackgroundColor(0xFF222833);
+                  String path = o.optString("cover");
+                  if (path.isEmpty()) path = o.optString("thumb");
+                  View picture;
+                  if (!path.isEmpty()) {
+                      ImageView img = new ImageView(this);
+                      img.setImageURI(Uri.fromFile(new File(path)));
+                      picture = img;
+                  } else {
+                      TextView t = new TextView(this);
+                      t.setText(isFolder ? "📁" : "🎬");
+                      t.setTextSize(48);
+                      t.setGravity(Gravity.CENTER);
+                      picture = t;
+                  }
+                  box.addView(picture, new LinearLayout.LayoutParams(-1, dp(120)));
+                  LinearLayout row = new LinearLayout(this);
+                  TextView name = new TextView(this);
+                  long dur = o.optLong("dur"), pct = dur > 0 ? 100 * o.optLong("pos") / dur : 0;
+                  name.setText(o.optString("name") + (pct > 0 ? " (" + pct + "%)" : ""));
+                  name.setMaxLines(2);
+                  name.setPadding(dp(6), 0, 0, 0);
+                  row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                  Button more = button("⋮", () -> { if (isFolder) folderMenu(o); else videoMenu(o); });
+                  row.addView(more, new LinearLayout.LayoutParams(dp(48), -2));
+                  box.addView(row);
+                  box.setOnClickListener(v -> { if (isFolder) open(o.optString("id")); else play(o); });
+                  return box;
+              }
+
+              void open(String id) {
+                  folder = id;
+                  search.setText("");
+                  refresh();
+              }
+
+              void menu(String title, String[] options, IntConsumer fn) {
+                  new AlertDialog.Builder(this).setTitle(title).setItems(options, (d, i) -> fn.accept(i)).show();
+              }
+
+              void ask(String title, String value, Consumer<String> done) {
+                  EditText e = new EditText(this);
+                  e.setSingleLine();
+                  e.setImeOptions(0x10000000);
+                  e.setText(value);
+                  new AlertDialog.Builder(this).setTitle(title).setView(e)
+                          .setPositiveButton("Guardar", (d, w) -> {
+                              String s = e.getText().toString().trim();
+                              if (!s.isEmpty()) { done.accept(s); changed(); }
+                          }).setNegativeButton("Cancelar", null).show();
+              }
+
+              void folderMenu(JSONObject f) {
+                  menu(f.optString("name"), new String[]{"Cambiar nombre", "Poner icono", "Quitar icono", "Eliminar carpeta"}, i -> {
+                      if (i == 0) ask("Nombre", f.optString("name"), n -> put(f, "name", n));
+                      if (i == 1) pick(f, "cover");
+                      if (i == 2) { f.remove("cover"); changed(); }
+                      if (i == 3) {
+                          for (JSONObject v : sorted(videos))
+                              if (v.optString("folder").equals(f.optString("id"))) put(v, "folder", "");
+                          for (int n = folders.length() - 1; n >= 0; n--) if (folders.opt(n) == f) folders.remove(n);
+                          changed();
+                      }
+                  });
+              }
+
+              void videoMenu(JSONObject v) {
+                  menu(v.optString("name"), new String[]{"Cambiar nombre", "Poner portada", "Quitar portada",
+                          "Mover a carpeta", "Ver desde el principio", "Quitar subtítulos importados", "Quitar de la biblioteca"}, i -> {
+                      if (i == 0) ask("Nombre", v.optString("name"), n -> put(v, "name", n));
+                      if (i == 1) pick(v, "cover");
+                      if (i == 2) v.remove("cover");
+                      if (i == 3) move(v);
+                      if (i == 4) put(v, "pos", 0);
+                      if (i == 5) v.remove("sub");
+                      if (i == 6) for (int n = videos.length() - 1; n >= 0; n--) if (videos.opt(n) == v) videos.remove(n);
+                      changed();
+                  });
+              }
+
+              void move(JSONObject v) {
+                  List<JSONObject> l = sorted(folders);
+                  String[] names = new String[l.size() + 1];
+                  names[0] = "Inicio";
+                  for (int i = 0; i < l.size(); i++) names[i + 1] = l.get(i).optString("name");
+                  menu("Mover a", names, i -> { put(v, "folder", i == 0 ? "" : l.get(i - 1).optString("id")); changed(); });
+              }
+
+              void play(JSONObject first) {
+                  JSONArray list = new JSONArray();
+                  int index = 0;
+                  for (JSONObject v : shown) {
+                      if (v.has("id")) continue;
+                      if (v == first) index = list.length();
+                      list.put(v);
+                  }
+                  String data = put(put(new JSONObject(), "items", list), "index", index).toString();
+                  startActivityForResult(new Intent(this, PlayerActivity.class).putExtra("data", data), 3);
+              }
+
+              void pick(JSONObject o, String f) {
+                  target = o;
+                  field = f;
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType(o == null ? "video/*" : "image/*");
+                  i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, o == null);
+                  startActivityForResult(i, o == null ? 1 : 2);
+              }
+
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  if (res != RESULT_OK || data == null) return;
+                  if (req == 1) {
+                      ClipData c = data.getClipData();
+                      if (c == null) add(data.getData());
+                      else for (int i = 0; i < c.getItemCount(); i++) add(c.getItemAt(i).getUri());
+                  } else if (req == 2 && target != null) {
+                      Uri u = data.getData();
+                      try {
+                          BitmapFactory.Options opt = new BitmapFactory.Options();
+                          opt.inJustDecodeBounds = true;
+                          try (InputStream in = getContentResolver().openInputStream(u)) { BitmapFactory.decodeStream(in, null, opt); }
+                          opt.inSampleSize = Math.max(1, Math.max(opt.outWidth, opt.outHeight) / 500);
+                          opt.inJustDecodeBounds = false;
+                          try (InputStream in = getContentResolver().openInputStream(u)) {
+                              put(target, field, store(BitmapFactory.decodeStream(in, null, opt)));
+                          }
+                      } catch (Exception e) {
+                          Toast.makeText(this, "No se pudo usar la imagen", Toast.LENGTH_LONG).show();
+                      }
+                  } else if (req == 3) {
+                      try {
+                          JSONArray back = new JSONArray(data.getStringExtra("data"));
+                          for (int i = 0; i < back.length(); i++) {
+                              JSONObject b = back.getJSONObject(i);
+                              for (JSONObject v : sorted(videos))
+                                  if (v.optString("uri").equals(b.optString("uri")))
+                                      for (String k : new String[]{"pos", "dur", "sub"})
+                                          if (b.has(k)) put(v, k, b.opt(k));
+                          }
+                      } catch (JSONException ignored) { }
+                  }
+                  changed();
+              }
+
+              String store(Bitmap b) throws IOException {
+                  File f = new File(getFilesDir(), UUID.randomUUID() + ".png");
+                  try (OutputStream o = new FileOutputStream(f)) { b.compress(Bitmap.CompressFormat.PNG, 90, o); }
+                  return f.getAbsolutePath();
+              }
+
+              void add(Uri uri) {
+                  getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                  for (JSONObject v : sorted(videos)) if (v.optString("uri").equals(uri.toString())) return;
+                  String name = "Video";
+                  try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                      if (c != null && c.moveToFirst())
+                          name = c.getString(c.getColumnIndexOrThrow("_display_name")).replaceFirst("\\.[^.]+$", "");
+                  }
+                  JSONObject v = put(put(put(new JSONObject(), "uri", uri.toString()), "name", name), "folder", folder);
+                  videos.put(v);
+                  new Thread(() -> {
+                      try {
+                          MediaMetadataRetriever r = new MediaMetadataRetriever();
+                          r.setDataSource(this, uri);
+                          Bitmap b = r.getFrameAtTime(60000000);
+                          r.release();
+                          if (b == null) return;
+                          String path = store(Bitmap.createScaledBitmap(b, 320, Math.max(1, 320 * b.getHeight() / b.getWidth()), true));
+                          runOnUiThread(() -> { put(v, "thumb", path); changed(); });
+                      } catch (Exception ignored) { }
+                  }).start();
+              }
+
+              @Override public void onBackPressed() {
+                  if (!folder.isEmpty()) open(""); else super.onBackPressed();
+              }
+          }
+          EOF
+          cat > app/src/main/java/org/elpollopaco/videoteca/PlayerActivity.java << 'EOF'
           package org.elpollopaco.videoteca;
 
           import android.app.Activity;
@@ -287,10 +612,18 @@ jobs:
 
               @Override protected void onDestroy() { if (player != null) player.release(); super.onDestroy(); }
           }
-          JAVA
+          EOF
+          echo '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' | base64 -d > app/debug.p12
+          if [ -f icon.png ]; then
+            mkdir -p app/src/main/res/drawable-nodpi
+            cp icon.png app/src/main/res/drawable-nodpi/icono.png
+            sed -i 's|ICONO|android:icon="@drawable/icono"|' app/src/main/AndroidManifest.xml
+          else
+            sed -i 's|ICONO||' app/src/main/AndroidManifest.xml
+          fi
       - name: Compilar
-        run: buildozer android debug
+        run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: videoteca-apk
-          path: bin/*.apk
+          path: app/build/outputs/apk/debug/*.apk
