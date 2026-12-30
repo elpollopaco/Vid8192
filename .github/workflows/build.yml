@@ -37,7 +37,7 @@ jobs:
                   minSdk 24
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '2.0'
+                  versionName '2.1'
               }
               signingConfigs {
                   debug {
@@ -76,6 +76,9 @@ jobs:
           import android.content.*;
           import android.database.Cursor;
           import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.content.res.ColorStateList;
+          import android.provider.Settings;
           import android.media.MediaMetadataRetriever;
           import android.net.Uri;
           import android.os.Bundle;
@@ -94,6 +97,7 @@ jobs:
               final List<JSONObject> shown = new ArrayList<>();
               BaseAdapter adapter;
               TextView head;
+              Button back;
               EditText search;
               JSONObject target;
               String field;
@@ -105,29 +109,41 @@ jobs:
                       folders = d.getJSONArray("f");
                       videos = d.getJSONArray("v");
                   } catch (JSONException e) { throw new RuntimeException(e); }
+                  getWindow().setStatusBarColor(0xFF0E1016);
+                  getWindow().setNavigationBarColor(0xFF0E1016);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF0E1016);
                   LinearLayout top = new LinearLayout(this);
-                  top.addView(button("Inicio", () -> open("")));
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  top.setPadding(dp(14), dp(10), dp(14), dp(6));
+                  back = pill(this, "‹ Inicio", 0xFF232736, () -> open(""));
+                  top.addView(back);
                   head = new TextView(this);
-                  head.setTextSize(20);
+                  head.setTextSize(22);
+                  head.setTextColor(Color.WHITE);
+                  head.setTypeface(Typeface.DEFAULT_BOLD);
                   head.setSingleLine();
                   head.setPadding(dp(8), 0, dp(8), 0);
                   top.addView(head, new LinearLayout.LayoutParams(0, -2, 1));
                   search = new EditText(this);
-                  search.setHint("Buscar");
+                  search.setHint("🔍 Buscar");
+                  search.setTextSize(14);
                   search.setSingleLine();
                   search.setImeOptions(0x10000000);
+                  search.setBackground(round(0xFF1A1D28, dp(20)));
+                  search.setPadding(dp(14), dp(8), dp(14), dp(8));
                   search.addTextChangedListener(new TextWatcher() {
                       public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
                       public void onTextChanged(CharSequence s, int a, int c, int d) { refresh(); }
                       public void afterTextChanged(Editable e) { }
                   });
-                  top.addView(search, new LinearLayout.LayoutParams(dp(180), -2));
-                  top.addView(button("+ Videos", () -> pick(null, null)));
-                  top.addView(button("+ Carpeta", () -> ask("Nueva carpeta", "", n -> {
+                  top.addView(search, new LinearLayout.LayoutParams(dp(170), -2));
+                  top.addView(pill(this, "📺 TV", 0xFF232736, () -> tv(this)));
+                  top.addView(pill(this, "+ Carpeta", 0xFF232736, () -> ask("Nueva carpeta", "", n -> {
                       folders.put(put(put(new JSONObject(), "id", UUID.randomUUID().toString()), "name", n));
                   })));
+                  top.addView(pill(this, "+ Videos", 0xFF6C5CE7, () -> pick(null, null)));
                   root.addView(top);
                   GridView grid = new GridView(this);
                   grid.setNumColumns(GridView.AUTO_FIT);
@@ -142,6 +158,13 @@ jobs:
                       public View getView(int i, View old, ViewGroup parent) { return card(shown.get(i)); }
                   };
                   grid.setAdapter(adapter);
+                  TextView empty = new TextView(this);
+                  empty.setText("🎬\nNo hay nada aquí\nToca «+ Videos» para agregar películas o series");
+                  empty.setTextColor(0xFF8B90A0);
+                  empty.setTextSize(16);
+                  empty.setGravity(Gravity.CENTER);
+                  grid.setEmptyView(empty);
+                  root.addView(empty, new LinearLayout.LayoutParams(-1, -1));
                   root.addView(grid, new LinearLayout.LayoutParams(-1, -1));
                   setContentView(root);
                   refresh();
@@ -149,12 +172,40 @@ jobs:
 
               int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
-              Button button(String text, Runnable r) {
-                  Button b = new Button(this);
+              static GradientDrawable round(int color, float radius) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(radius);
+                  return g;
+              }
+
+              static Button pill(Context c, String text, int color, Runnable r) {
+                  float d = c.getResources().getDisplayMetrics().density;
+                  Button b = new Button(c);
                   b.setText(text);
                   b.setAllCaps(false);
+                  b.setTextColor(Color.WHITE);
+                  b.setTextSize(14);
+                  b.setStateListAnimator(null);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setMinHeight(0);
+                  b.setMinimumHeight(0);
+                  b.setPadding((int) (14 * d), (int) (9 * d), (int) (14 * d), (int) (9 * d));
+                  b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), round(color, 20 * d), null));
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+                  p.setMargins((int) (4 * d), 0, (int) (4 * d), 0);
+                  b.setLayoutParams(p);
                   b.setOnClickListener(v -> r.run());
                   return b;
+              }
+
+              static void tv(Context c) {
+                  try {
+                      c.startActivity(new Intent(Settings.ACTION_CAST_SETTINGS));
+                  } catch (ActivityNotFoundException e) {
+                      Toast.makeText(c, "Activa «Enviar pantalla» desde los ajustes rápidos del teléfono", Toast.LENGTH_LONG).show();
+                  }
               }
 
               static JSONObject put(JSONObject o, String k, Object v) {
@@ -187,6 +238,7 @@ jobs:
                   String q = search.getText().toString().trim().toLowerCase();
                   shown.clear();
                   head.setText("Mi biblioteca");
+                  back.setVisibility(folder.isEmpty() ? View.GONE : View.VISIBLE);
                   for (JSONObject f : sorted(folders)) {
                       if (f.optString("id").equals(folder)) head.setText(f.optString("name"));
                       if (folder.isEmpty() && q.isEmpty()) shown.add(f);
@@ -201,13 +253,15 @@ jobs:
                   boolean isFolder = o.has("id");
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
-                  box.setBackgroundColor(0xFF222833);
-                  String path = o.optString("cover");
-                  if (path.isEmpty()) path = o.optString("thumb");
+                  box.setBackground(round(0xFF1A1D28, dp(14)));
+                  box.setClipToOutline(true);
+                  String cover = o.optString("cover");
+                  String path = cover.isEmpty() ? o.optString("thumb") : cover;
                   View picture;
                   if (!path.isEmpty()) {
                       ImageView img = new ImageView(this);
                       img.setImageURI(Uri.fromFile(new File(path)));
+                      img.setScaleType(cover.isEmpty() ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
                       picture = img;
                   } else {
                       TextView t = new TextView(this);
@@ -216,16 +270,24 @@ jobs:
                       t.setGravity(Gravity.CENTER);
                       picture = t;
                   }
-                  box.addView(picture, new LinearLayout.LayoutParams(-1, dp(120)));
-                  LinearLayout row = new LinearLayout(this);
-                  TextView name = new TextView(this);
+                  picture.setBackgroundColor(isFolder ? 0xFF2A2550 : 0xFF12141C);
+                  box.addView(picture, new LinearLayout.LayoutParams(-1, dp(150)));
                   long dur = o.optLong("dur"), pct = dur > 0 ? 100 * o.optLong("pos") / dur : 0;
-                  name.setText(o.optString("name") + (pct > 0 ? " (" + pct + "%)" : ""));
-                  name.setMaxLines(2);
-                  name.setPadding(dp(6), 0, 0, 0);
+                  ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                  progress.setProgress((int) pct);
+                  progress.setProgressTintList(ColorStateList.valueOf(0xFF6C5CE7));
+                  progress.setVisibility(pct > 0 ? View.VISIBLE : View.INVISIBLE);
+                  box.addView(progress, new LinearLayout.LayoutParams(-1, dp(4)));
+                  LinearLayout row = new LinearLayout(this);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView name = new TextView(this);
+                  name.setText(o.optString("name"));
+                  name.setTextColor(Color.WHITE);
+                  name.setLines(2);
+                  name.setEllipsize(TextUtils.TruncateAt.END);
+                  name.setPadding(dp(10), dp(4), 0, dp(6));
                   row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-                  Button more = button("⋮", () -> { if (isFolder) folderMenu(o); else videoMenu(o); });
-                  row.addView(more, new LinearLayout.LayoutParams(dp(48), -2));
+                  row.addView(pill(this, "⋮", 0x00000000, () -> { if (isFolder) folderMenu(o); else videoMenu(o); }));
                   box.addView(row);
                   box.setOnClickListener(v -> { if (isFolder) open(o.optString("id")); else play(o); });
                   return box;
@@ -386,6 +448,7 @@ jobs:
           import android.content.Intent;
           import android.database.Cursor;
           import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.view.*;
@@ -394,6 +457,7 @@ jobs:
           import androidx.media3.exoplayer.ExoPlayer;
           import androidx.media3.ui.AspectRatioFrameLayout;
           import androidx.media3.ui.PlayerView;
+          import androidx.media3.ui.DefaultTimeBar;
           import org.json.*;
           import java.io.*;
           import java.nio.ByteBuffer;
@@ -407,6 +471,8 @@ jobs:
               LinearLayout bar;
               TextView title;
               Button unlock;
+              View shield;
+              final Runnable hide = () -> unlock.setVisibility(View.GONE);
               boolean locked;
               int zoom = 0, size = 1;
 
@@ -436,38 +502,48 @@ jobs:
                   FrameLayout root = new FrameLayout(this);
                   root.addView(view);
                   bar = new LinearLayout(this);
-                  bar.setBackgroundColor(0xAA000000);
-                  add("Volver", v -> close());
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setPadding(20, 16, 20, 40);
+                  bar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xE6000000, 0}));
+                  add("‹ Volver", this::close);
                   title = new TextView(this);
                   title.setTextColor(Color.WHITE);
+                  title.setTextSize(17);
                   title.setSingleLine();
                   title.setPadding(20, 0, 20, 0);
                   bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-                  add("Cargar subtítulos", v -> {
+                  add("💬 Subtítulos", () -> {
                       Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                       i.addCategory(Intent.CATEGORY_OPENABLE);
                       i.setType("*/*");
                       startActivityForResult(i, 1);
                   });
-                  add("Tamaño", v -> {
+                  add("Aa", () -> {
                       size = (size + 1) % 3;
                       view.getSubtitleView().setFractionalTextSize(new float[]{0.04f, 0.0533f, 0.075f}[size]);
                   });
-                  add("Ajuste", v -> {
+                  add("⛶ Ajuste", () -> {
                       int[] modes = {AspectRatioFrameLayout.RESIZE_MODE_FIT,
                               AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL};
                       zoom = (zoom + 1) % 3;
                       view.setResizeMode(modes[zoom]);
                   });
-                  add("Bloquear", v -> lock(true));
+                  add("📺 TV", () -> MainActivity.tv(this));
+                  add("🔒 Bloquear", () -> lock(true));
                   root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-                  unlock = new Button(this);
-                  unlock.setText("Desbloquear");
-                  unlock.setAlpha(0.4f);
+                  shield = new View(this);
+                  shield.setVisibility(View.GONE);
+                  shield.setOnTouchListener((v, e) -> { showUnlock(); return true; });
+                  root.addView(shield, new FrameLayout.LayoutParams(-1, -1));
+                  unlock = MainActivity.pill(this, "🔓 Desbloquear", 0xCC232736, () -> lock(false));
                   unlock.setVisibility(View.GONE);
-                  unlock.setOnClickListener(v -> lock(false));
-                  root.addView(unlock, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL));
+                  FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+                  corner.setMargins(32, 32, 0, 0);
+                  root.addView(unlock, corner);
                   setContentView(root);
+                  DefaultTimeBar time = view.findViewById(androidx.media3.ui.R.id.exo_progress);
+                  time.setPlayedColor(0xFF6C5CE7);
+                  time.setScrubberColor(0xFF8F82FF);
                   view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) v -> bar.setVisibility(v));
 
                   player.addListener(new Player.Listener() {
@@ -492,12 +568,8 @@ jobs:
                   start(index, items.optJSONObject(index).optLong("pos"));
               }
 
-              void add(String text, View.OnClickListener l) {
-                  Button b = new Button(this);
-                  b.setText(text);
-                  b.setAllCaps(false);
-                  b.setOnClickListener(l);
-                  bar.addView(b, new LinearLayout.LayoutParams(-2, -2));
+              void add(String text, Runnable r) {
+                  bar.addView(MainActivity.pill(this, text, 0x33FFFFFF, r));
               }
 
               void put(int n, String key, Object value) {
@@ -572,12 +644,20 @@ jobs:
                   }
               }
 
+              void showUnlock() {
+                  unlock.setVisibility(View.VISIBLE);
+                  unlock.removeCallbacks(hide);
+                  unlock.postDelayed(hide, 5000);
+              }
+
               void lock(boolean on) {
                   locked = on;
+                  unlock.removeCallbacks(hide);
                   view.setUseController(!on);
                   bar.setVisibility(on ? View.GONE : View.VISIBLE);
-                  unlock.setVisibility(on ? View.VISIBLE : View.GONE);
-                  if (!on) view.showController();
+                  shield.setVisibility(on ? View.VISIBLE : View.GONE);
+                  if (on) showUnlock();
+                  else { unlock.setVisibility(View.GONE); view.showController(); }
               }
 
               void save() {
@@ -592,7 +672,7 @@ jobs:
                   finish();
               }
 
-              @Override public void onBackPressed() { if (!locked) close(); }
+              @Override public void onBackPressed() { if (locked) showUnlock(); else close(); }
 
               @Override protected void onSaveInstanceState(Bundle b) {
                   super.onSaveInstanceState(b);
