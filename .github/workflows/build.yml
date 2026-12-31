@@ -37,7 +37,7 @@ jobs:
                   minSdk 24
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '2.4'
+                  versionName '2.5'
               }
               signingConfigs {
                   debug {
@@ -475,7 +475,7 @@ jobs:
 
               @Override
               protected void onCreate(Bundle state) {
-                  setTheme(android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+                  setTheme(android.R.style.Theme_Material_NoActionBar_Fullscreen);
                   super.onCreate(state);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   setRequestedOrientation(6);
