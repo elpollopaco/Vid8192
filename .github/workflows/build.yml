@@ -37,7 +37,7 @@ jobs:
                   minSdk 24
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '2.5'
+                  versionName '2.6'
               }
               signingConfigs {
                   debug {
@@ -52,6 +52,8 @@ jobs:
           dependencies {
               implementation 'androidx.media3:media3-exoplayer:1.4.1'
               implementation 'androidx.media3:media3-ui:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
               implementation 'com.google.android.gms:play-services-cast-framework:21.5.0'
               implementation 'androidx.mediarouter:mediarouter:1.7.0'
           }
@@ -92,6 +94,7 @@ jobs:
           import android.widget.*;
           import org.json.*;
           import java.io.*;
+          import java.net.*;
           import java.util.*;
           import java.util.function.*;
           import java.util.regex.*;
@@ -147,7 +150,10 @@ jobs:
                   top.addView(pill(this, "+ Carpeta", 0xFF232736, () -> ask("Nueva carpeta", "", n -> {
                       folders.put(put(put(new JSONObject(), "id", UUID.randomUUID().toString()), "name", n));
                   })));
-                  top.addView(pill(this, "+ Videos", 0xFF6C5CE7, () -> pick(null, null)));
+                  top.addView(pill(this, "+ Videos", 0xFF6C5CE7, () -> menu("Agregar video", new String[]{"Desde el celular", "Desde un enlace"}, i -> {
+                      if (i == 0) pick(null, null);
+                      else ask("Enlace directo del video (http…)", "", this::addLink);
+                  })));
                   root.addView(top);
                   GridView grid = new GridView(this);
                   grid.setNumColumns(GridView.AUTO_FIT);
@@ -410,6 +416,59 @@ jobs:
                   return f.getAbsolutePath();
               }
 
+              void toast(String text) {
+                  Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+              }
+
+              void addLink(String link) {
+                  if (!link.matches("(?i)https?://\\S+")) { toast("Escribe un enlace que empiece con http:// o https://"); return; }
+                  for (JSONObject v : sorted(videos)) if (v.optString("uri").equals(link)) { toast("Ese video ya está en la biblioteca"); return; }
+                  String dest = folder;
+                  toast("Comprobando el enlace…");
+                  new Thread(() -> {
+                      String type = videoType(link);
+                      if (type == null) {
+                          runOnUiThread(() -> toast("Ese enlace no abre un video directo"));
+                          return;
+                      }
+                      String file = Uri.parse(link).getLastPathSegment();
+                      String name = file == null ? "Video de enlace" : file.replaceFirst("\\.[^.]+$", "");
+                      JSONObject v = put(put(put(put(new JSONObject(), "uri", link), "name", name), "folder", dest), "mime", type);
+                      runOnUiThread(() -> { videos.put(v); changed(); });
+                      try {
+                          MediaMetadataRetriever r = new MediaMetadataRetriever();
+                          r.setDataSource(link, new HashMap<>());
+                          Bitmap b = r.getFrameAtTime(60000000);
+                          r.release();
+                          if (b == null) return;
+                          String path = store(Bitmap.createScaledBitmap(b, 320, Math.max(1, 320 * b.getHeight() / b.getWidth()), true));
+                          runOnUiThread(() -> { put(v, "thumb", path); changed(); });
+                      } catch (Exception ignored) { }
+                  }).start();
+              }
+
+              static String videoType(String link) {
+                  try {
+                      HttpURLConnection c = (HttpURLConnection) new URL(link).openConnection();
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      c.setRequestProperty("Range", "bytes=0-0");
+                      int code = c.getResponseCode();
+                      String type = String.valueOf(c.getContentType()).toLowerCase().split(";")[0].trim();
+                      String path = String.valueOf(c.getURL().getPath()).toLowerCase();
+                      c.disconnect();
+                      if (code >= 300 || type.startsWith("text/html")) return null;
+                      if (type.contains("mpegurl") || path.endsWith(".m3u8")) return "application/x-mpegURL";
+                      if (type.contains("dash+xml") || path.endsWith(".mpd")) return "application/dash+xml";
+                      if (type.startsWith("video/")) return type;
+                      if (path.endsWith(".mkv")) return "video/x-matroska";
+                      if (path.endsWith(".webm")) return "video/webm";
+                      if (path.matches(".*\\.(mp4|m4v|mov)")) return "video/mp4";
+                      if (path.endsWith(".avi")) return "video/avi";
+                      return null;
+                  } catch (Exception e) { return null; }
+              }
+
               void add(Uri uri) {
                   getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                   for (JSONObject v : sorted(videos)) if (v.optString("uri").equals(uri.toString())) return;
@@ -582,7 +641,8 @@ jobs:
                   for (int n = 0; n < items.length(); n++) {
                       JSONObject o = items.optJSONObject(n);
                       MediaItem.Builder b = new MediaItem.Builder().setUri(Uri.parse(o.optString("uri")));
-                      String sub = o.optString("sub");
+                      String sub = o.optString("sub"), type = o.optString("mime");
+                      if (type.equals(MimeTypes.APPLICATION_M3U8) || type.equals(MimeTypes.APPLICATION_MPD)) b.setMimeType(type);
                       if (!sub.isEmpty()) {
                           String mime = sub.endsWith(".vtt") ? MimeTypes.TEXT_VTT
                                   : sub.endsWith(".ass") ? MimeTypes.TEXT_SSA : MimeTypes.APPLICATION_SUBRIP;
@@ -796,14 +856,15 @@ jobs:
               static void load(Activity a, CastContext ctx, RemoteMediaClient tv, JSONObject v) {
                   try {
                       Uri uri = Uri.parse(v.optString("uri"));
-                      String mime = type(a, uri), sub = v.optString("sub");
+                      boolean online = String.valueOf(uri.getScheme()).startsWith("http");
+                      String mime = online ? v.optString("mime", "video/mp4") : type(a, uri), sub = v.optString("sub");
                       stop();
                       server = new ServerSocket(0);
                       String root = "http://" + myIp() + ":" + server.getLocalPort() + "/";
                       serve(a, server, uri, mime, sub, "");
                       MediaMetadata meta = new MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE);
                       meta.putString(MediaMetadata.KEY_TITLE, v.optString("name"));
-                      MediaInfo.Builder info = new MediaInfo.Builder(root + "video." + extension(mime))
+                      MediaInfo.Builder info = new MediaInfo.Builder(online ? uri.toString() : root + "video." + extension(mime))
                               .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED).setContentType(mime).setMetadata(meta);
                       MediaLoadRequestData.Builder req = new MediaLoadRequestData.Builder()
                               .setAutoplay(true).setCurrentTime(v.optLong("pos"));
