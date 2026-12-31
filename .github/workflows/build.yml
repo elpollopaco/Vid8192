@@ -86,12 +86,6 @@ jobs:
           import android.provider.Settings;
           import android.media.MediaMetadataRetriever;
           import android.net.Uri;
-          import android.os.Handler;
-          import android.os.Looper;
-          import androidx.mediarouter.media.*;
-          import com.google.android.gms.cast.*;
-          import com.google.android.gms.cast.framework.*;
-          import com.google.android.gms.cast.framework.media.RemoteMediaClient;
           import android.os.Bundle;
           import android.text.*;
           import android.view.*;
@@ -713,6 +707,12 @@ jobs:
 
           import android.app.*;
           import android.net.Uri;
+          import android.os.Handler;
+          import android.os.Looper;
+          import androidx.mediarouter.media.*;
+          import com.google.android.gms.cast.*;
+          import com.google.android.gms.cast.framework.*;
+          import com.google.android.gms.cast.framework.media.RemoteMediaClient;
           import android.os.ParcelFileDescriptor;
           import android.text.TextUtils;
           import android.view.WindowManager;
